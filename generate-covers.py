@@ -1,0 +1,563 @@
+#!/usr/bin/env python3
+"""
+n64_games_js Games Grid Generator
+Creates an Xemu-style grid website from your n64_games_js games JSON
+Shows title as text overlay when image fails to load
+Uses cartridge code for image filenames
+"""
+
+import json
+import os
+import re
+
+# Configuration
+JSON_FILE = "n64games.json"
+OUTPUT_HTML = "index.html"
+PLACEHOLDER_IMAGE = "https://raw.githubusercontent.com/igiteam/n64-covers/refs/heads/master/n64-cover-default.png"
+RAW_BASE_URL = "https://raw.githubusercontent.com/igiteam/n64-covers/refs/heads/main/covers"
+LABELS_FOLDER = "covers"
+
+
+def get_game_title(game):
+    raw_title = game.get("title") or game.get("good_name") or ""
+    return str(raw_title).strip()
+
+
+def get_cartridge_code(game):
+    for key in ("cartridge_code", "serial", "rom_id", "code"):
+        val = game.get(key)
+        if val and str(val).strip():
+            return str(val).strip()
+    cover_url = str(game.get("cover_url") or "").strip()
+    m = re.search(r"/([^/]+)\.png(?:$|\?)", cover_url, re.IGNORECASE)
+    if m:
+        return m.group(1)
+    return ""
+
+
+def get_cartridge_image_url(game):
+    """Resolve cover URL from game JSON or cartridge code"""
+    cover_url = str(game.get("cover_url") or "").strip()
+    if cover_url and cover_url != PLACEHOLDER_IMAGE:
+        return cover_url
+
+    code = get_cartridge_code(game)
+    if code:
+        return f"{RAW_BASE_URL}/{code.upper()}.png"
+
+    return PLACEHOLDER_IMAGE
+
+
+def load_games_data():
+    """Load games from JSON file, optionally match local covers if present, and dedupe by title"""
+    if not os.path.exists(JSON_FILE):
+        print(f"Error: {JSON_FILE} not found!")
+        return None
+
+    with open(JSON_FILE, "r", encoding="utf-8") as f:
+        games = json.load(f)
+
+    local_cover_codes = set()
+    if os.path.exists(LABELS_FOLDER) and os.path.isdir(LABELS_FOLDER):
+        cover_files = [
+            f for f in os.listdir(LABELS_FOLDER)
+            if f.lower().endswith(".png")
+        ]
+        print(f"Found {len(cover_files)} cover images in {LABELS_FOLDER}/")
+        for fname in cover_files:
+            code = fname[:-4].strip()
+            local_cover_codes.add(code.upper())
+            local_cover_codes.add(code.lower())
+            if "-" in code:
+                parts = code.split("-")
+                if len(parts) > 1:
+                    without_last = "-".join(parts[:-1])
+                    local_cover_codes.add(without_last.upper())
+                    local_cover_codes.add(without_last.lower())
+
+    seen_titles = set()
+    unique_games = []
+
+    for game in games:
+        if not isinstance(game, dict):
+            continue
+        title = get_game_title(game)
+        if not title:
+            continue
+
+        title_key = title.lower()
+        if title_key in seen_titles:
+            continue
+        seen_titles.add(title_key)
+
+        code = get_cartridge_code(game)
+        if code and not game.get("cartridge_code"):
+            game["cartridge_code"] = code
+
+        if local_cover_codes and code:
+            matched_local = (
+                code.upper() in local_cover_codes
+                or code.lower() in local_cover_codes
+            )
+            if matched_local and not game.get("cover_url"):
+                game["cover_url"] = f"{RAW_BASE_URL}/{code.upper()}.png"
+
+        game["good_name"] = title
+        game["title"] = title
+        unique_games.append(game)
+
+    if len(unique_games) < len(games):
+        print(f"Removed {len(games) - len(unique_games)} duplicates/empty entries")
+
+    print(f"Loaded {len(unique_games)} unique games from {JSON_FILE}")
+    return unique_games
+
+
+def generate_html(games):
+    """Generate the grid website HTML"""
+
+    games.sort(key=lambda x: get_game_title(x).lower())
+
+    total_games = len(games)
+    with_covers = 0
+    safe_placeholder = PLACEHOLDER_IMAGE.replace('"', "&quot;")
+
+    html = f"""<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>N64 Games Collection - {total_games} Games</title>
+
+  <link rel="icon" href="https://raw.githubusercontent.com/igiteam/n64-covers/refs/heads/main/n64-icon.png" type="image/png">
+  <link rel="apple-touch-icon" href="https://raw.githubusercontent.com/igiteam/n64-covers/refs/heads/main/n64-icon.png" sizes="180x180">
+  <link rel="icon" type="image/png" href="https://raw.githubusercontent.com/igiteam/n64-covers/refs/heads/main/n64-icon.png" sizes="192x192">
+  <link rel="icon" type="image/png" href="https://raw.githubusercontent.com/igiteam/n64-covers/refs/heads/main/n64-icon.png" sizes="512x512">
+  <meta itemprop="name" content="N64 Games Collection - {total_games} Games">
+  <meta property="og:title" content="N64 Games Collection - {total_games} Games">
+  <meta property="og:url" content="">
+  <meta property="og:type" content="website">
+  <meta name="twitter:title" content="N64 Games Collection - {total_games} Games">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="apple-touch-icon" href="https://raw.githubusercontent.com/igiteam/n64-covers/refs/heads/main/n64-icon.png" sizes="180x180">
+
+  <style>
+    body {{
+      background-color: #1a1a1a;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+      margin: 4px 20px;
+      padding: 0;
+    }}
+
+    #results {{
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+      gap: 10px;
+      max-width: 1400px;
+      margin: 0 auto;
+      background-color: #1a1a1a;
+      margin-top: 4px;
+      z-index: 1000;
+    }}
+
+    .title-card-link {{
+      display: block;
+      text-decoration: none;
+      color: inherit;
+      min-width: 0;
+    }}
+
+    .title-card {{
+      background: #2a2a2a;
+      border-radius: 8px;
+      overflow: hidden;
+      transition: transform 0.2s;
+    }}
+
+    .title-card:hover {{
+      transform: scale(1.05);
+      z-index: 10;
+    }}
+
+    .title-card-container {{
+      width: 100%;
+      position: relative;
+    }}
+
+    .title-card-image-container {{
+      width: 100%;
+      aspect-ratio: 4/3;
+      overflow: hidden;
+      position: relative;
+      background-color: #1a1a1a;
+    }}
+
+    .title-card-image-container img {{
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transition: opacity 0.3s;
+    }}
+
+    .title-card-image-container img.error {{
+      opacity: 0;
+    }}
+
+    .title-card-image-container .fallback-title {{
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 10px;
+      box-sizing: border-box;
+      background: linear-gradient(135deg, #2a2a2a 0%, #1a1a1a 100%);
+      color: #888;
+      font-size: 14px;
+      font-weight: 500;
+      word-break: break-word;
+      border: 1px solid #333;
+    }}
+
+    .fill-color-Playable {{
+      background-color: #42991b !important;
+      color: white !important;
+      font-weight: 700 !important;
+    }}
+
+    .card-body {{
+      flex: 1 1 auto;
+      min-height: 1px;
+      padding: 0.5rem 1.25rem !important;
+    }}
+
+    .text-center {{
+      text-align: center !important;
+    }}
+
+    .py-1 {{
+      padding-top: 0.25rem !important;
+      padding-bottom: 0.25rem !important;
+    }}
+
+    .my-0 {{
+      margin-top: 0 !important;
+      margin-bottom: 0 !important;
+    }}
+
+    small {{
+      font-size: 80%;
+    }}
+
+    a {{
+      text-decoration: none;
+      color: inherit;
+    }}
+
+    /* Search container */
+    #saved-search-container {{
+      position: sticky;
+      top: 0;
+      z-index: 10000;
+      background-color: #1a1a1a;
+      margin-left: auto;
+      margin-right: auto;
+      margin: 8px 0px;
+    }}
+
+    #saved-search-input {{
+      padding: 10px;
+      width: calc(100% - 20px);
+      border: 1px solid #555;
+      border-radius: 4px;
+      background: #444;
+      color: white;
+      flex: 1;
+    }}
+
+    .search-row {{
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }}
+
+    .icon {{
+      width: 34px;
+      height: 34px;
+      border-radius: 4px;
+      object-fit: cover;
+    }}
+
+    #saved-search-input::placeholder {{
+      color: #aaa;
+    }}
+
+    #saved-results-count {{
+      color: white;
+      font-size: 14px;
+      text-align: center;
+      margin-top: 5px;
+    }}
+
+    .hidden-game,
+    .title-card-link.hidden-game {{
+      display: none !important;
+    }}
+  </style>
+</head>
+
+<body>
+  <div id="saved-search-container">
+    <div class="search-row">
+      <img src="https://raw.githubusercontent.com/igiteam/n64-covers/refs/heads/main/n64-icon.png" class="icon" alt="N64 logo">
+      <input type="text" id="saved-search-input" placeholder="Search {total_games} games... (Press '/' to focus)">
+      <a href="https://www.aliexpress.com/item/1005007539923790.html" target="_blank" rel="noopener noreferrer">
+        <img src="https://raw.githubusercontent.com/igiteam/n64-covers/refs/heads/main/n64-controller.png" class="icon" alt="N64 Controller">
+      </a>
+      <a href="https://igiteam.github.io/n64magazines" target="_blank" rel="noopener noreferrer">
+        <img src="https://raw.githubusercontent.com/igiteam/n64-covers/refs/heads/main/n64-magazine.png" class="icon" alt="N64 Magazine">
+      </a>
+    </div>
+    <div id="saved-results-count"></div>
+  </div>
+
+  <div class="row" id="results">
+"""
+
+    for game in games:
+        title = get_game_title(game).replace('"', "&quot;")
+        cartridge_code = get_cartridge_code(game).replace('"', "&quot;")
+        cover_url = get_cartridge_image_url(game).replace('"', "&quot;")
+        has_real_cover = cover_url != safe_placeholder
+
+        if has_real_cover:
+            with_covers += 1
+
+        title_display = "none" if has_real_cover else "flex"
+
+        html += f"""
+    <div class="col px-1 mb-4 title-card" data-title-name="{title}" data-cartridge="{cartridge_code}">
+      <a target="_blank" rel="noopener noreferrer" href="https://github.com/igiteam/n64-covers">
+        <div class="mx-auto title-card-container">
+          <div class="title-card-image-container" style="position: relative;">
+            <img
+              src="{cover_url}"
+              loading="lazy"
+              title="{title}"
+              data-cartridge="{cartridge_code}"
+              data-fallback-src="{safe_placeholder}"
+              onload="this.nextElementSibling.style.display='none';"
+              onerror="
+                if (!this.dataset.fallbackApplied) {{
+                  this.dataset.fallbackApplied = '1';
+                  if (this.dataset.fallbackSrc && this.src !== this.dataset.fallbackSrc) {{
+                    this.src = this.dataset.fallbackSrc;
+                  }}
+                  const fb = this.parentNode.querySelector('.fallback-title');
+                  if (fb) fb.style.display = 'flex';
+                }}
+              ">
+            <div class="fallback-title" style="display: {title_display}; position: absolute; bottom: 0; left: 0; right: 0; background: linear-gradient(transparent, rgba(0,0,0,0.9)); color: white; padding: 15px 8px 8px 8px; font-size: 12px; text-align: center; font-weight: 500;">{title}</div>
+          </div>
+          <div class="fill-color-Playable card-body text-center py-1 my-0"><small><strong>Play</strong></small></div>
+        </div>
+      </a>
+    </div>"""
+
+    html += f"""
+  </div>
+
+  <script>
+    const resultsContainer = document.getElementById('results');
+    const searchInput = document.getElementById('saved-search-input');
+    const resultsCount = document.getElementById('saved-results-count');
+
+    function wrapCardsWithLinks() {{
+      const urlParams = new URLSearchParams(window.location.search);
+      const targetUrl = urlParams.get('url');
+      const baseTarget = targetUrl ? targetUrl.replace(/\\/$/, '') + '/n64/' : '';
+
+      document.querySelectorAll('.title-card').forEach(card => {{
+        if (card.parentElement && card.parentElement.classList.contains('title-card-link')) return;
+
+        const title = card.getAttribute('data-title-name');
+        const cartridge = card.getAttribute('data-cartridge');
+
+        const existingInnerLink = card.querySelector('a');
+        if (existingInnerLink) {{
+          while (existingInnerLink.firstChild) {{
+            card.insertBefore(existingInnerLink.firstChild, existingInnerLink);
+          }}
+          existingInnerLink.remove();
+        }}
+
+        let url_path = '';
+        if (title) {{
+          url_path = title
+            .toLowerCase()
+            .replace(/[^\\w\\s-]/g, '')
+            .replace(/\\s+/g, '-')
+            .replace(/-+/g, '-')
+            .replace(/^-|-$/g, '');
+        }} else if (cartridge) {{
+          url_path = cartridge.toLowerCase();
+        }}
+
+        if (url_path) {{
+          const link = document.createElement('a');
+          link.href = baseTarget
+            ? baseTarget + url_path
+            : 'https://meyt.macosxjs.com/search/' + url_path + ' n64';
+
+          link.className = 'title-card-link';
+          link.rel = 'noopener noreferrer';
+          link.target = '_blank';
+
+          if (title) link.setAttribute('data-title-name', title);
+          if (cartridge) link.setAttribute('data-cartridge', cartridge);
+
+          card.parentNode.insertBefore(link, card);
+          link.appendChild(card);
+        }}
+      }});
+    }}
+
+    wrapCardsWithLinks();
+
+    const cardEntries = Array.from(resultsContainer.querySelectorAll(':scope > .title-card-link')).map(link => {{
+      const card = link.querySelector('.title-card');
+      const titleText = (
+        link.getAttribute('data-title-name') ||
+        card?.getAttribute('data-title-name') ||
+        ''
+      ).toLowerCase();
+      return {{ link, card, titleText }};
+    }});
+
+    let isReordered = false;
+
+    function syncSearchParamToUrl(rawValue) {{
+      try {{
+        const url = new URL(window.location.href);
+        const trimmed = rawValue.trim();
+        if (trimmed) {{
+          url.searchParams.set('search', trimmed);
+        }} else {{
+          url.searchParams.delete('search');
+        }}
+        window.history.replaceState(null, '', url.toString());
+      }} catch (err) {{
+        // Ignore history restrictions if opened in restricted context
+      }}
+    }}
+
+    function restoreOriginalOrder() {{
+      if (!isReordered) return;
+      const frag = document.createDocumentFragment();
+      for (let i = 0; i < cardEntries.length; i++) {{
+        frag.appendChild(cardEntries[i].link);
+      }}
+      resultsContainer.appendChild(frag);
+      isReordered = false;
+    }}
+
+    function applySearchFilter(rawValue, updateUrl = true) {{
+      const searchTerm = String(rawValue || '').toLowerCase().trim();
+
+      if (updateUrl) {{
+        syncSearchParamToUrl(rawValue || '');
+      }}
+
+      if (!searchTerm) {{
+        for (let i = 0; i < cardEntries.length; i++) {{
+          const entry = cardEntries[i];
+          entry.link.classList.remove('hidden-game');
+        }}
+        restoreOriginalOrder();
+        resultsCount.textContent = '';
+        return;
+      }}
+
+      let matchCount = 0;
+      const matchFrag = document.createDocumentFragment();
+
+      for (let i = 0; i < cardEntries.length; i++) {{
+        const entry = cardEntries[i];
+        const isMatch = entry.titleText.includes(searchTerm);
+        entry.link.classList.toggle('hidden-game', !isMatch);
+        if (isMatch) {{
+          matchCount++;
+          matchFrag.appendChild(entry.link);
+        }}
+      }}
+
+      resultsContainer.prepend(matchFrag);
+      isReordered = true;
+      resultsCount.textContent = `Found ${{matchCount}} game${{matchCount !== 1 ? 's' : ''}}`;
+    }}
+
+    function applySearchFromUrl() {{
+      const params = new URLSearchParams(window.location.search);
+      const initialSearch = params.get('search');
+      if (initialSearch && initialSearch.trim() !== '') {{
+        searchInput.value = initialSearch;
+        applySearchFilter(initialSearch, false);
+      }}
+    }}
+
+    applySearchFromUrl();
+
+    if (searchInput) {{
+      searchInput.addEventListener('input', function (e) {{
+        applySearchFilter(e.target.value, true);
+      }});
+    }}
+
+    document.addEventListener('keydown', function(e) {{
+      if (e.key === '/' && searchInput && document.activeElement !== searchInput) {{
+        e.preventDefault();
+        searchInput.focus();
+      }}
+      if (e.key === 'Escape' && searchInput && document.activeElement === searchInput) {{
+        searchInput.value = '';
+        applySearchFilter('', true);
+        searchInput.blur();
+      }}
+    }});
+  </script>
+</body>
+
+</html>
+"""
+
+    return html, with_covers
+
+
+def main():
+    print("N64 Games Grid Generator")
+    print("=" * 50)
+
+    games = load_games_data()
+    if not games:
+        return
+
+    print("Generating grid website with cartridge code images...")
+    html_content, with_covers = generate_html(games)
+
+    with open(OUTPUT_HTML, "w", encoding="utf-8") as f:
+        f.write(html_content)
+
+    print(f"Website generated: {OUTPUT_HTML}")
+    print(f"\nStatistics:")
+    print(f"   - Total games: {len(games)}")
+    print(f"   - Games with covers: {with_covers}")
+    print(f"\nImage URL format: {RAW_BASE_URL}/[cartridge_code].png")
+
+
+if __name__ == "__main__":
+    main()
