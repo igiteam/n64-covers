@@ -1,52 +1,125 @@
 #!/usr/bin/env python3
 """
-Dreamcast_games_dolphin Games Grid Generator
-Creates an Xemu-style grid website from your Dreamcast_games_dolphin games JSON
+n64_games_js Games Grid Generator
+Creates an Xemu-style grid website from your n64_games_js games JSON
 Shows title as text overlay when image fails to load
+Uses cartridge code for image filenames
 """
 
 import json
 import os
+import re
 
 # Configuration
-JSON_FILE = "dreamcastgames.json"
+JSON_FILE = "n64games.json"
 OUTPUT_HTML = "index.html"
-PLACEHOLDER_IMAGE = "https://raw.githubusercontent.com/igiteam/Dreamcast-covers/refs/heads/master/dreamcast-cover-default.png"
-RAW_BASE_URL = "https://raw.githubusercontent.com/igiteam/Dreamcast-covers/tree/master/Named_Boxarts"
+PLACEHOLDER_IMAGE = "https://raw.githubusercontent.com/igiteam/n64-covers/refs/heads/master/n64-cover-default.png"
+RAW_BASE_URL = "https://raw.githubusercontent.com/igiteam/n64-covers/refs/heads/main/covers"
+LABELS_FOLDER = "covers"
+
+
+def get_game_title(game):
+    raw_title = game.get("title") or game.get("good_name") or ""
+    return str(raw_title).strip()
+
+
+def get_cartridge_code(game):
+    for key in ("cartridge_code", "serial", "rom_id", "code"):
+        val = game.get(key)
+        if val and str(val).strip():
+            return str(val).strip()
+    cover_url = str(game.get("cover_url") or "").strip()
+    m = re.search(r"/([^/]+)\.png(?:$|\?)", cover_url, re.IGNORECASE)
+    if m:
+        return m.group(1)
+    return ""
+
+
+def get_cartridge_image_url(game):
+    """Resolve cover URL from game JSON or cartridge code"""
+    cover_url = str(game.get("cover_url") or "").strip()
+    if cover_url and cover_url != PLACEHOLDER_IMAGE:
+        return cover_url
+
+    code = get_cartridge_code(game)
+    if code:
+        return f"{RAW_BASE_URL}/{code.upper()}.png"
+
+    return PLACEHOLDER_IMAGE
 
 
 def load_games_data():
-    """Load games from JSON file and remove duplicates by TITLE"""
+    """Load games from JSON file, optionally match local covers if present, and dedupe by title"""
     if not os.path.exists(JSON_FILE):
-        print(f"❌ Error: {JSON_FILE} not found!")
-        print("Please run the cover downloader first to generate the JSON file.")
+        print(f"Error: {JSON_FILE} not found!")
         return None
 
     with open(JSON_FILE, "r", encoding="utf-8") as f:
         games = json.load(f)
 
-    # Remove duplicates by TITLE (keep first occurrence)
+    local_cover_codes = set()
+    if os.path.exists(LABELS_FOLDER) and os.path.isdir(LABELS_FOLDER):
+        cover_files = [
+            f for f in os.listdir(LABELS_FOLDER)
+            if f.lower().endswith(".png")
+        ]
+        print(f"Found {len(cover_files)} cover images in {LABELS_FOLDER}/")
+        for fname in cover_files:
+            code = fname[:-4].strip()
+            local_cover_codes.add(code.upper())
+            local_cover_codes.add(code.lower())
+            if "-" in code:
+                parts = code.split("-")
+                if len(parts) > 1:
+                    without_last = "-".join(parts[:-1])
+                    local_cover_codes.add(without_last.upper())
+                    local_cover_codes.add(without_last.lower())
+
     seen_titles = set()
     unique_games = []
+
     for game in games:
-        title = str(game.get("title", "")).lower().strip()
-        if title and title not in seen_titles:
-            seen_titles.add(title)
-            unique_games.append(game)
+        if not isinstance(game, dict):
+            continue
+        title = get_game_title(game)
+        if not title:
+            continue
+
+        title_key = title.lower()
+        if title_key in seen_titles:
+            continue
+        seen_titles.add(title_key)
+
+        code = get_cartridge_code(game)
+        if code and not game.get("cartridge_code"):
+            game["cartridge_code"] = code
+
+        if local_cover_codes and code:
+            matched_local = (
+                code.upper() in local_cover_codes
+                or code.lower() in local_cover_codes
+            )
+            if matched_local and not game.get("cover_url"):
+                game["cover_url"] = f"{RAW_BASE_URL}/{code.upper()}.png"
+
+        game["good_name"] = title
+        game["title"] = title
+        unique_games.append(game)
 
     if len(unique_games) < len(games):
-        print(f"✅ Removed {len(games) - len(unique_games)} duplicates by title")
+        print(f"Removed {len(games) - len(unique_games)} duplicates/empty entries")
 
-    print(f"✅ Loaded {len(unique_games)} unique games from {JSON_FILE}")
+    print(f"Loaded {len(unique_games)} unique games from {JSON_FILE}")
     return unique_games
 
 
 def generate_html(games):
     """Generate the grid website HTML"""
 
-    games.sort(key=lambda x: str(x.get("title", "")).lower())
+    games.sort(key=lambda x: get_game_title(x).lower())
 
     total_games = len(games)
+    with_covers = 0
     safe_placeholder = PLACEHOLDER_IMAGE.replace('"', "&quot;")
 
     html = f"""<!DOCTYPE html>
@@ -56,20 +129,20 @@ def generate_html(games):
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#1a1a1a">
-  <meta name="description" content="Browse and search {total_games} Dreamcast game covers with instant filtering, zoom, and saved scroll position.">
-  <title>Dreamcast Games Collection - {total_games} Games</title>
+  <meta name="description" content="Browse and search {total_games} N64 game covers with instant filtering, zoom, and saved scroll position.">
+  <title>N64 Games Collection - {total_games} Games</title>
 
-  <link rel="icon" href="https://raw.githubusercontent.com/igiteam/dreamcast-covers/refs/heads/main/Dreamcast-icon.png" type="image/png">
-  <link rel="apple-touch-icon" href="https://raw.githubusercontent.com/igiteam/dreamcast-covers/refs/heads/main/Dreamcast-icon.png" sizes="180x180">
-  <link rel="icon" type="image/png" href="https://raw.githubusercontent.com/igiteam/dreamcast-covers/refs/heads/main/Dreamcast-icon.png" sizes="192x192">
-  <link rel="icon" type="image/png" href="https://raw.githubusercontent.com/igiteam/dreamcast-covers/refs/heads/main/Dreamcast-icon.png" sizes="512x512">
-  <meta itemprop="name" content="Dreamcast Games Collection">
-  <meta property="og:title" content="Dreamcast Games Collection - {total_games} Games">
-  <meta property="og:description" content="Browse and search {total_games} Dreamcast game covers with instant filtering, zoom, and saved scroll position.">
-  <meta property="og:image" content="https://raw.githubusercontent.com/igiteam/dreamcast-covers/refs/heads/main/Dreamcast-icon.png">
+  <link rel="icon" href="https://raw.githubusercontent.com/igiteam/n64-covers/refs/heads/main/n64-icon.png" type="image/png">
+  <link rel="apple-touch-icon" href="https://raw.githubusercontent.com/igiteam/n64-covers/refs/heads/main/n64-icon.png" sizes="180x180">
+  <link rel="icon" type="image/png" href="https://raw.githubusercontent.com/igiteam/n64-covers/refs/heads/main/n64-icon.png" sizes="192x192">
+  <link rel="icon" type="image/png" href="https://raw.githubusercontent.com/igiteam/n64-covers/refs/heads/main/n64-icon.png" sizes="512x512">
+  <meta itemprop="name" content="N64 Games Collection - {total_games} Games">
+  <meta property="og:title" content="N64 Games Collection - {total_games} Games">
+  <meta property="og:description" content="Browse and search {total_games} N64 game covers with instant filtering, zoom, and saved scroll position.">
+  <meta property="og:image" content="https://raw.githubusercontent.com/igiteam/n64-covers/refs/heads/main/n64-icon.png">
   <meta property="og:url" content="">
   <meta property="og:type" content="website">
-  <meta name="twitter:title" content="Dreamcast Games Collection - {total_games} Games">
+  <meta name="twitter:title" content="N64 Games Collection - {total_games} Games">
   <meta name="twitter:card" content="summary_large_image">
 
   <style>
@@ -205,7 +278,7 @@ def generate_html(games):
 
     .title-card-image-container {{
       width: 100%;
-      aspect-ratio: 1/1;
+      aspect-ratio: 4/3;
       overflow: hidden;
       position: relative;
       background-color: #1a1a1a;
@@ -219,7 +292,6 @@ def generate_html(games):
       transition: opacity 0.25s;
     }}
 
-    /* Style for when image fails to load */
     .title-card-image-container img.error {{
       opacity: 0.25;
     }}
@@ -276,7 +348,6 @@ def generate_html(games):
       color: inherit;
     }}
 
-    /* Class for search filtering */
     .hidden-game,
     .title-card-link.hidden-game {{
       display: none !important;
@@ -382,16 +453,15 @@ def generate_html(games):
 <body>
   <div id="saved-search-container">
     <div class="search-row">
-      <img src="https://raw.githubusercontent.com/igiteam/dreamcast-covers/refs/heads/main/dreamcast-icon.png" class="icon" alt="Dreamcast logo">
+      <img src="https://raw.githubusercontent.com/igiteam/n64-covers/refs/heads/main/n64-icon.png" class="icon" alt="N64 logo">
       <input type="text" id="saved-search-input" placeholder="Search {total_games} games... (Press '/' to focus)">
-      <a href="https://amzn.eu/d/0glHFa3n" target="_blank" rel="noopener noreferrer">
-        <img src="./dreamcast-controller.png" class="icon" alt="Dreamcast Controller">
+      <a href="https://www.aliexpress.com/item/1005007539923790.html" target="_blank" rel="noopener noreferrer">
+        <img src="https://raw.githubusercontent.com/igiteam/n64-covers/refs/heads/main/n64-controller.png" class="icon" alt="N64 Controller">
       </a>
-      <a href="https://igiteam.github.io/dreamcastmagazines" target="_blank" rel="noopener noreferrer">
-        <img src="https://raw.githubusercontent.com/igiteam/dreamcast-covers/refs/heads/main/dreamcast-magazine.png" class="icon" alt="Dreamcast Magazine">
+      <a href="https://igiteam.github.io/n64magazines" target="_blank" rel="noopener noreferrer">
+        <img src="https://raw.githubusercontent.com/igiteam/n64-covers/refs/heads/main/n64-magazine.png" class="icon" alt="N64 Magazine">
       </a>
     </div>
-
     <div id="saved-results-count"></div>
   </div>
 
@@ -399,55 +469,50 @@ def generate_html(games):
 """
 
     for game in games:
-        title = str(game.get("title", "")).replace('"', "&quot;")
-        raw_cover = str(game.get("cover_url") or "").strip()
-        raw_3d = str(game.get("3d_cover_url") or "").strip()
+        title = get_game_title(game).replace('"', "&quot;")
+        cartridge_code = get_cartridge_code(game).replace('"', "&quot;")
+        cover_url = get_cartridge_image_url(game).replace('"', "&quot;")
+        has_real_cover = cover_url != safe_placeholder
 
-        if raw_cover and raw_cover != PLACEHOLDER_IMAGE:
-            cover_url = raw_cover.replace('"', "&quot;")
-            has_real_cover = True
-        elif raw_3d and raw_3d != PLACEHOLDER_IMAGE:
-            cover_url = raw_3d.replace('"', "&quot;")
-            has_real_cover = True
-        else:
-            cover_url = safe_placeholder
-            has_real_cover = False
+        if has_real_cover:
+            with_covers += 1
 
-        # If no real cover, show title overlay immediately
         title_display = "flex" if not has_real_cover else "none"
 
         html += f"""
-        <div class="col px-1 mb-4 title-card" data-title-name="{title}" data-title-status="Play">
-          <a target="_blank" rel="noopener noreferrer" href="https://github.com/igiteam/Dreamcast-covers">
-            <div class="mx-auto title-card-container">
-              <div class="title-card-image-container">
-                <img
-                  src="{cover_url}"
-                  loading="lazy"
-                  decoding="async"
-                  title="{title}"
-                  data-fallback-src="{safe_placeholder}"
-                  onerror="
-                    if (!this.dataset.fallbackApplied) {{
-                      this.dataset.fallbackApplied = '1';
-                      this.classList.add('error');
-                      if (this.dataset.fallbackSrc && this.src !== this.dataset.fallbackSrc) {{
-                        this.src = this.dataset.fallbackSrc;
-                      }}
-                      const fb = this.parentNode.querySelector('.fallback-title');
-                      if (fb) fb.style.display = 'flex';
-                    }} else {{
-                      this.classList.add('error');
-                      const fb = this.parentNode.querySelector('.fallback-title');
-                      if (fb) fb.style.display = 'flex';
-                    }}
-                  ">
-                <div class="fallback-title" style="display: {title_display};">{title}</div>
-              </div>
-              <div class="fill-color-Playable card-body text-center py-1 my-0"><small><strong>Play</strong></small></div>
-            </div>
-          </a>
-        </div>"""
+    <div class="col px-1 mb-4 title-card" data-title-name="{title}" data-cartridge="{cartridge_code}">
+      <a target="_blank" rel="noopener noreferrer" href="https://github.com/igiteam/n64-covers">
+        <div class="mx-auto title-card-container">
+          <div class="title-card-image-container">
+            <img
+              src="{cover_url}"
+              loading="lazy"
+              decoding="async"
+              title="{title}"
+              alt="{title}"
+              data-cartridge="{cartridge_code}"
+              data-fallback-src="{safe_placeholder}"
+              onerror="
+                if (!this.dataset.fallbackApplied) {{
+                  this.dataset.fallbackApplied = '1';
+                  this.classList.add('error');
+                  if (this.dataset.fallbackSrc && this.src !== this.dataset.fallbackSrc) {{
+                    this.src = this.dataset.fallbackSrc;
+                  }}
+                  const fb = this.parentNode.querySelector('.fallback-title');
+                  if (fb) fb.style.display = 'flex';
+                }} else {{
+                  this.classList.add('error');
+                  const fb = this.parentNode.querySelector('.fallback-title');
+                  if (fb) fb.style.display = 'flex';
+                }}
+              ">
+            <div class="fallback-title" style="display: {title_display};">{title}</div>
+          </div>
+          <div class="fill-color-Playable card-body text-center py-1 my-0"><small><strong>Play</strong></small></div>
+        </div>
+      </a>
+    </div>"""
 
     html += f"""
   </div>
@@ -463,14 +528,15 @@ def generate_html(games):
   </div>
 
   <script>
+    const resultsContainer = document.getElementById('results');
     const searchInput = document.getElementById('saved-search-input');
     const resultsCount = document.getElementById('saved-results-count');
     const zoomSlider = document.getElementById('zoom-slider');
     const zoomValueEl = document.getElementById('zoom-value');
     const scrollTopBtn = document.getElementById('scroll-top');
 
-    const ZOOM_STORAGE_KEY = 'dreamcastgames-grid-zoom';
-    const SCROLL_STORAGE_KEY = 'dreamcastgames-scroll-y';
+    const ZOOM_STORAGE_KEY = 'n64games-grid-zoom';
+    const SCROLL_STORAGE_KEY = 'n64games-scroll-y';
 
     let currentZoom = 100;
     let isRestoringScroll = false;
@@ -536,14 +602,16 @@ def generate_html(games):
       }});
     }}
 
-    // Convert title cards to links
     function wrapCardsWithLinks() {{
-      document.querySelectorAll('.title-card').forEach(card => {{
-        if (card.parentElement?.classList.contains('title-card-link')) return;
+      const urlParams = new URLSearchParams(window.location.search);
+      const targetUrl = urlParams.get('url');
+      const baseTarget = targetUrl ? targetUrl.replace(/\\/$/, '') + '/n64/' : '';
 
-        const serial = card.getAttribute('data-serial');
+      document.querySelectorAll('.title-card').forEach(card => {{
+        if (card.parentElement && card.parentElement.classList.contains('title-card-link')) return;
+
         const title = card.getAttribute('data-title-name');
-        const status = card.getAttribute('data-title-status');
+        const cartridge = card.getAttribute('data-cartridge');
 
         const existingInnerLink = card.querySelector('a');
         if (existingInnerLink) {{
@@ -561,41 +629,43 @@ def generate_html(games):
             .replace(/\\s+/g, '-')
             .replace(/-+/g, '-')
             .replace(/^-|-$/g, '');
-        }} else if (serial) {{
-          url_path = serial;
+        }} else if (cartridge) {{
+          url_path = cartridge.toLowerCase();
         }}
 
         if (url_path) {{
-          const urlParams = new URLSearchParams(window.location.search);
-          const targetUrl = urlParams.get('url');
           const link = document.createElement('a');
-
-          if (targetUrl) {{
-            link.href = targetUrl.replace(/\\/$/, '') + '/Dreamcast/' + url_path;
-          }} else {{
-            link.href = 'https://meyt.netlify.app/search/' + url_path + ' Dreamcast';
-          }}
+          link.href = baseTarget
+            ? baseTarget + url_path
+            : 'https://meyt.macosxjs.com/search/' + url_path + ' n64';
 
           link.className = 'title-card-link';
           link.rel = 'noopener noreferrer';
           link.target = '_blank';
 
           if (title) link.setAttribute('data-title-name', title);
-          if (serial) link.setAttribute('data-serial', serial);
-          if (status) link.setAttribute('data-title-status', status);
+          if (cartridge) link.setAttribute('data-cartridge', cartridge);
 
           card.parentNode.insertBefore(link, card);
           link.appendChild(card);
-
-          const badge = card.querySelector('.fill-color-Playable, .status-badge');
-          if (badge && status) {{
-            badge.classList.add('status-' + status.toLowerCase());
-          }}
         }}
       }});
     }}
 
-    // Keep ?search= synced with the input bar in real time
+    wrapCardsWithLinks();
+
+    const cardEntries = Array.from(resultsContainer.querySelectorAll(':scope > .title-card-link')).map(link => {{
+      const card = link.querySelector('.title-card');
+      const titleText = (
+        link.getAttribute('data-title-name') ||
+        card?.getAttribute('data-title-name') ||
+        ''
+      ).toLowerCase();
+      return {{ link, card, titleText }};
+    }});
+
+    let isReordered = false;
+
     function syncSearchParamToUrl(rawValue) {{
       try {{
         const url = new URL(window.location.href);
@@ -611,35 +681,50 @@ def generate_html(games):
       }}
     }}
 
-    // Apply search filter and optionally update URL query string
+    function restoreOriginalOrder() {{
+      if (!isReordered) return;
+      const frag = document.createDocumentFragment();
+      for (let i = 0; i < cardEntries.length; i++) {{
+        frag.appendChild(cardEntries[i].link);
+      }}
+      resultsContainer.appendChild(frag);
+      isReordered = false;
+    }}
+
     function applySearchFilter(rawValue, updateUrl = true) {{
-      const searchTerm = rawValue.toLowerCase().trim();
-      const links = document.querySelectorAll('.title-card-link');
-      let count = 0;
+      const searchTerm = String(rawValue || '').toLowerCase().trim();
 
       if (updateUrl) {{
-        syncSearchParamToUrl(rawValue);
+        syncSearchParamToUrl(rawValue || '');
       }}
-
-      links.forEach(link => {{
-        const title = (link.getAttribute('data-title-name') || '').toLowerCase();
-
-        if (!searchTerm) {{
-          link.classList.remove('hidden-game');
-        }} else if (title.includes(searchTerm)) {{
-          link.classList.remove('hidden-game');
-          count++;
-        }} else {{
-          link.classList.add('hidden-game');
-        }}
-      }});
-
-      resultsCount.textContent =
-        searchTerm ? `Found ${{count}} game${{count !== 1 ? 's' : ''}}` : '';
 
       if (!searchTerm) {{
+        for (let i = 0; i < cardEntries.length; i++) {{
+          const entry = cardEntries[i];
+          entry.link.classList.remove('hidden-game');
+        }}
+        restoreOriginalOrder();
+        resultsCount.textContent = '';
         restoreSavedScrollPosition();
+        return;
       }}
+
+      let matchCount = 0;
+      const matchFrag = document.createDocumentFragment();
+
+      for (let i = 0; i < cardEntries.length; i++) {{
+        const entry = cardEntries[i];
+        const isMatch = entry.titleText.includes(searchTerm);
+        entry.link.classList.toggle('hidden-game', !isMatch);
+        if (isMatch) {{
+          matchCount++;
+          matchFrag.appendChild(entry.link);
+        }}
+      }}
+
+      resultsContainer.prepend(matchFrag);
+      isReordered = true;
+      resultsCount.textContent = `Found ${{matchCount}} game${{matchCount !== 1 ? 's' : ''}}`;
     }}
 
     function applySearchFromUrl() {{
@@ -653,8 +738,6 @@ def generate_html(games):
       return false;
     }}
 
-    wrapCardsWithLinks();
-    setTimeout(wrapCardsWithLinks, 200);
     loadSavedZoom();
     if (!applySearchFromUrl()) {{
       restoreSavedScrollPosition();
@@ -681,18 +764,18 @@ def generate_html(games):
 
     window.addEventListener('pagehide', saveScrollPosition);
 
-    // Real-time search + URL sync
-    searchInput.addEventListener('input', function (e) {{
-      applySearchFilter(e.target.value, true);
-    }});
+    if (searchInput) {{
+      searchInput.addEventListener('input', function (e) {{
+        applySearchFilter(e.target.value, true);
+      }});
+    }}
 
-    // Keyboard shortcuts: '/' focuses search, 'Escape' clears search and URL param
     document.addEventListener('keydown', function(e) {{
-      if (e.key === '/' && document.activeElement !== searchInput) {{
+      if (e.key === '/' && searchInput && document.activeElement !== searchInput) {{
         e.preventDefault();
         searchInput.focus();
       }}
-      if (e.key === 'Escape' && document.activeElement === searchInput) {{
+      if (e.key === 'Escape' && searchInput && document.activeElement === searchInput) {{
         searchInput.value = '';
         applySearchFilter('', true);
         searchInput.blur();
@@ -704,27 +787,28 @@ def generate_html(games):
 </html>
 """
 
-    return html
+    return html, with_covers
 
 
 def main():
-    print("🎮 Dreamcast Games Grid Generator (Xemu Style)")
+    print("N64 Games Grid Generator")
     print("=" * 50)
 
     games = load_games_data()
     if not games:
         return
 
-    print("🔄 Generating grid website...")
-    html_content = generate_html(games)
+    print("Generating grid website with cartridge code images...")
+    html_content, with_covers = generate_html(games)
 
     with open(OUTPUT_HTML, "w", encoding="utf-8") as f:
         f.write(html_content)
 
-    print(f"✅ Website generated: {OUTPUT_HTML}")
-    print(f"\n📊 Statistics:")
+    print(f"Website generated: {OUTPUT_HTML}")
+    print(f"\nStatistics:")
     print(f"   - Total games: {len(games)}")
-    print(f"   - With 2D covers: {sum(1 for g in games if g.get('cover_url') != PLACEHOLDER_IMAGE)}")
+    print(f"   - Games with covers: {with_covers}")
+    print(f"\nImage URL format: {RAW_BASE_URL}/[cartridge_code].png")
 
 
 if __name__ == "__main__":
